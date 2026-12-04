@@ -108,11 +108,18 @@ class Pipeline:
         self._channels: list[grpc.Channel] = []
         self._stubs: list[worker_pb2_grpc.WorkerServiceStub] = []
         self._streams: list[_Stream] = []
+        self._failed_target: str | None = None
         self.model: worker_pb2.ModelInfo | None = None
+
+    @property
+    def failed_target(self) -> str | None:
+        """The target of the worker call that most recently failed, if any."""
+        return self._failed_target
 
     def load(self) -> list[worker_pb2.LoadShardResponse]:
         """Loads each worker's layers and opens a stream to each."""
         self.close()
+        self._failed_target = None
         for target in self._targets:
             channel = grpc.insecure_channel(target, options=CHANNEL_OPTIONS)
             self._channels.append(channel)
@@ -129,7 +136,11 @@ class Pipeline:
                 context_length=self._context_length,
                 device=self._device,
             )
-            loaded.append(stub.LoadShard(request, timeout=self._load_timeout))
+            try:
+                loaded.append(stub.LoadShard(request, timeout=self._load_timeout))
+            except grpc.RpcError:
+                self._failed_target = self._targets[index]
+                raise
         self._check(loaded)
 
         self.model = loaded[0].model
@@ -163,6 +174,7 @@ class Pipeline:
         if not prompt or max_new_tokens < 1:
             raise ValueError("a prompt and at least one new token are needed")
 
+        self._failed_target = None
         session = uuid.uuid4().hex
         tokens: list[int] = []
         rows: list[bytes] = []
@@ -193,7 +205,11 @@ class Pipeline:
             return_logits=logits,
         )
         for index, stream in enumerate(self._streams):
-            response = stream.call(request)
+            try:
+                response = stream.call(request)
+            except (grpc.RpcError, PipelineError):
+                self._failed_target = self._targets[index]
+                raise
             if index == len(self._streams) - 1:
                 return response
             request = worker_pb2.ForwardRequest(

@@ -253,6 +253,31 @@ def test_cli_generate_reports_a_worker_error(start_worker, capsys):
     assert "FAILED_PRECONDITION: wrong position" in capsys.readouterr().err
 
 
+def test_cli_generate_names_the_worker_that_failed(start_worker, capsys):
+    _, first_target = start_worker()
+    _, failing_target = start_worker(fail=True)
+    code = cli.main(
+        [
+            "generate",
+            "--model",
+            DIGEST,
+            "--stage",
+            first_target,
+            "--stage",
+            failing_target,
+            "--cuts",
+            "2",
+            "--tokens",
+            "1",
+        ]
+    )
+
+    error = capsys.readouterr().err
+    assert code == 1
+    assert f"worker at {failing_target}: FAILED_PRECONDITION: wrong position" in error
+    assert f"worker at {first_target}" not in error
+
+
 def test_cli_generate_rejects_bad_numbers(capsys):
     code = cli.main(["generate", "--model", DIGEST, "--stage", "x:1", "--tokens", "1,,2"])
     assert code == 2

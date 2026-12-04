@@ -1,3 +1,4 @@
+import json
 import socket
 from concurrent.futures import ThreadPoolExecutor
 
@@ -91,9 +92,61 @@ def test_discover_prints_the_address_that_answers(monkeypatch, capsys, live_port
     assert cli.main(["discover", "--wait", "0"]) == 0
 
     out = capsys.readouterr().out
+    assert "ADDRESS" in out
+    assert "WORKER ID" in out
+    assert "DEVICE KIND" in out
+    assert "DEVICE NAME" in out
     assert f"127.0.0.1:{live_port}" in out
     assert "[::1]" not in out
     assert "no announced address" not in out
+
+
+def test_discover_json_prints_reachable_workers(monkeypatch, capsys):
+    worker = advert(("::1", "127.0.0.1"), 50051)
+    monkeypatch.setattr("shardline.discovery.DiscoveryManager", lambda: FakeManager([worker]))
+    monkeypatch.setattr("shardline.client.first_reachable", lambda targets: targets[1])
+
+    assert cli.main(["discover", "--wait", "0", "--json"]) == 0
+
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "target": "127.0.0.1:50051",
+            "reachable": True,
+            "worker_id": "w",
+            "device_kind": "cpu",
+            "device_name": "Test CPU",
+            "usable_memory_bytes": 2**30,
+        }
+    ]
+
+
+def test_discover_json_reports_unreachable_workers(monkeypatch, capsys):
+    worker = advert(("127.0.0.1",), 50051)
+    monkeypatch.setattr("shardline.discovery.DiscoveryManager", lambda: FakeManager([worker]))
+    monkeypatch.setattr("shardline.client.first_reachable", lambda targets: None)
+
+    assert cli.main(["discover", "--wait", "0", "--json"]) == 0
+
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "target": "127.0.0.1:50051",
+            "reachable": False,
+            "worker_id": "w",
+            "device_kind": "cpu",
+            "device_name": "Test CPU",
+            "usable_memory_bytes": 2**30,
+        }
+    ]
+
+
+def test_discover_json_outputs_an_empty_list_when_no_workers_are_found(monkeypatch, capsys):
+    monkeypatch.setattr("shardline.discovery.DiscoveryManager", lambda: FakeManager([]))
+
+    assert cli.main(["discover", "--wait", "0", "--json"]) == 1
+
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == []
+    assert "no workers found" in captured.err
 
 
 def test_discover_says_when_no_address_answers(monkeypatch, capsys, closed_port):

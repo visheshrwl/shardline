@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.27", "grpcio-tools==1.85.3"]
+requires = ["hatchling>=1.27", "grpcio-tools==1.85.4"]
 build-backend = "hatchling.build"
 
 [project]

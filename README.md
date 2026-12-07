@@ -76,6 +76,10 @@ worker/build/cpu/shardline-worker --listen 127.0.0.1:50051 &
 uv run shardline stats 127.0.0.1:50051
 ```
 
+`stats` and `discover` accept `--json` for machine-readable output. The JSON stats object includes
+the worker and device details; discover emits a list with each worker's chosen address,
+reachability, device, and usable memory.
+
 To run a model, put a Llama-family GGUF in the model directory and generate through a worker. The worker opens `<sha256>.gguf` from its `--model-dir` when asked to load, so a model can be added after the worker starts:
 
 ```bash

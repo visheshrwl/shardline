@@ -3,13 +3,35 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 
 GIB = 1024**3
 
 
-def _stats(target: str) -> int:
+def _grpc_error_message(error, worker: str) -> str:
+    import grpc
+
+    code = error.code()
+    details = error.details()
+    messages = {
+        grpc.StatusCode.UNAVAILABLE: (
+            "nothing answered at that address and port; check that the worker is running "
+            "and listening beyond loopback"
+        ),
+        grpc.StatusCode.DEADLINE_EXCEEDED: "the worker did not answer in time",
+        grpc.StatusCode.UNIMPLEMENTED: "the worker speaks a different protocol version",
+        grpc.StatusCode.NOT_FOUND: (
+            "the model is not in the worker's model directory; check that it has been added"
+        ),
+    }
+    if code in messages:
+        return f"worker {worker}: {messages[code]} ({code.name}; gRPC detail: {details})"
+    return f"worker {worker}: {code.name}: {details}"
+
+
+def _stats(target: str, as_json: bool = False) -> int:
     import grpc
 
     from shardline.client import WorkerClient
@@ -19,8 +41,35 @@ def _stats(target: str) -> int:
         try:
             stats = client.get_stats()
         except grpc.RpcError as error:
-            print(f"{target}: {error.code().name}: {error.details()}", file=sys.stderr)
+            print(_grpc_error_message(error, f"at {target}"), file=sys.stderr)
             return 1
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "worker_id": stats.worker_id,
+                    "hostname": stats.hostname,
+                    "protocol": stats.protocol,
+                    "worker_version": stats.worker_version,
+                    "devices": [
+                        {
+                            "kind": (
+                                worker_pb2.DeviceKind.Name(device.kind)
+                                .removeprefix("DEVICE_KIND_")
+                                .lower()
+                            ),
+                            "name": device.name,
+                            "usable_memory_bytes": device.usable_memory_bytes,
+                            "total_memory_bytes": device.total_memory_bytes,
+                        }
+                        for device in stats.devices
+                    ],
+                },
+                indent=2,
+            )
+        )
+        return 0
 
     print(
         f"{stats.worker_id} on {stats.hostname} ({stats.protocol}, worker {stats.worker_version})"
@@ -34,7 +83,7 @@ def _stats(target: str) -> int:
     return 0
 
 
-def _discover(wait: float) -> int:
+def _discover(wait: float, as_json: bool = False) -> int:
     from shardline.client import first_reachable
     from shardline.discovery import DiscoveryManager
 
@@ -47,8 +96,30 @@ def _discover(wait: float) -> int:
         manager.stop()
 
     if not workers:
+        if as_json:
+            print("[]")
         print(f"no workers found in {wait:g} s", file=sys.stderr)
         return 1
+    if as_json:
+        print(
+            json.dumps(
+                [
+                    {
+                        "target": (target := first_reachable(worker.targets)) or worker.target,
+                        "reachable": target is not None,
+                        "worker_id": worker.worker_id,
+                        "device_kind": worker.device_kind,
+                        "device_name": worker.device_name,
+                        "usable_memory_bytes": worker.usable_memory_bytes,
+                    }
+                    for worker in workers
+                ],
+                indent=2,
+            )
+        )
+        return 0
+
+    print(f"{'ADDRESS':<24} {'WORKER ID':<32} {'DEVICE KIND':<12} DEVICE NAME / USABLE MEMORY")
     for worker in workers:
         target = first_reachable(worker.targets)
         note = "" if target else "  [no announced address answers from here]"
@@ -98,15 +169,17 @@ def _generate(args: argparse.Namespace) -> int:
         print("--tokens and --cuts are comma-separated integers", file=sys.stderr)
         return 2
 
+    pipeline = None
     try:
-        with Pipeline(
+        pipeline = Pipeline(
             args.stage,
             args.model,
             cuts,
             device=getattr(worker_pb2, DEVICES[args.device]),
             context_length=args.context,
             step_timeout=args.step_timeout,
-        ) as pipeline:
+        )
+        with pipeline:
             for target, loaded in zip(args.stage, pipeline.load(), strict=True):
                 shard = loaded.shard
                 print(
@@ -116,10 +189,19 @@ def _generate(args: argparse.Namespace) -> int:
                 )
             result = pipeline.generate(prompt, args.max_new_tokens, logits=bool(args.logits_out))
     except grpc.RpcError as error:
-        print(f"{error.code().name}: {error.details()}", file=sys.stderr)
+        target = pipeline.failed_target if pipeline is not None else None
+        if target:
+            worker = f"at {target}"
+        elif len(args.stage) == 1:
+            worker = f"at {args.stage[0]}"
+        else:
+            worker = f"in the pipeline (targets: {', '.join(args.stage)})"
+        print(_grpc_error_message(error, worker), file=sys.stderr)
         return 1
     except (PipelineError, ValueError) as error:
-        print(error, file=sys.stderr)
+        target = pipeline.failed_target if pipeline is not None else None
+        message = f"worker at {target}: {error}" if target else str(error)
+        print(message, file=sys.stderr)
         return 1
 
     if args.logits_out:
@@ -166,15 +248,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     generate.add_argument("--step-timeout", type=float, default=120.0, help="seconds per hop")
     generate.add_argument("--logits-out", help="also write every logits row to this file")
+    stats.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    discover.add_argument("--json", action="store_true", help="print machine-readable JSON")
 
     args = parser.parse_args(argv)
     if args.command == "stats":
-        return _stats(args.target)
+        return _stats(args.target, args.json)
     if args.command == "model":
         return _model_add(args.path, args.model_dir)
     if args.command == "generate":
         return _generate(args)
-    return _discover(args.wait)
+    return _discover(args.wait, args.json)
 
 
 if __name__ == "__main__":

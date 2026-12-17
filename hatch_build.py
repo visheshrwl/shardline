@@ -15,7 +15,8 @@ class ProtoBuildHook(BuildHookInterface):
         root = Path(self.root)
         proto_dir = root / "proto"
         out_dir = root / "python"
-        protos = sorted(str(p.relative_to(proto_dir)) for p in proto_dir.rglob("*.proto"))
+        # protoc expects virtual proto paths with `/` separators, including on Windows.
+        protos = sorted(p.relative_to(proto_dir).as_posix() for p in proto_dir.rglob("*.proto"))
         well_known = resources.files("grpc_tools") / "_proto"
         args = [
             "grpc_tools.protoc",

@@ -16,7 +16,7 @@ Pipeline parallelism adds capacity, not single-stream speed: one request keeps o
 | Model execution | One model splits across 1 to 3 worker processes on loopback and matches Hugging Face's fp32 model on TinyLlama: greedy tokens equal, fp32 on the CPU to 1.3e-4 in the logits and fp16 on Metal to 4.3e-2. Every split is bit-exact with a single worker on the same backend. Not yet measured across two machines |
 | Discovery | Workers advertise `_shardline._tcp` over mDNS (`--advertise`, non-loopback listeners only) using the dns_sd API: native on macOS, Avahi's compat library on Linux. A worker that cannot register exits with an error, and one that loses the mDNS daemon registers again when it returns |
 | Python package (`python/shardline`) | gRPC client, a `Pipeline` that relays hidden states between workers for greedy generation, and the `shardline stats`, `discover`, `model add` and `generate` commands; `discover` prints the first announced address that answers from the machine it runs on. Pure Python; torch is only in the `oracle` extra |
-| Layer planner | The current partitioner assigns layers **non-contiguously**, which is invalid for a pipeline (recorded as a strict xfail test). A contiguous, throughput-aware planner replaces it |
+| Layer planner | The Python partitioner assigns contiguous, memory-feasible layer ranges across workers, minimizing the largest fraction of worker VRAM used |
 | OpenAI API, queueing, micro-batching | Not implemented. Activations travel over gRPC streams, relayed hop by hop by the coordinator |
 | CUDA | The device probe is built by the `worker-cuda` CI job (`nvidia/cuda` container). It has run on one NVIDIA GPU, an RTX 3050 Laptop, and reported 3.6 of 3.7 GiB free, matching `nvidia-smi` |
 
